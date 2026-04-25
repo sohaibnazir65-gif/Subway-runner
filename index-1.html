@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Train Runner</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:#0d0d1a;
+    overflow:hidden;
+    font-family:'Segoe UI',sans-serif;
+    touch-action:none;
+    user-select:none;
+  }
+  canvas { display:block; }
+
+  #hud {
+    position:fixed; top:0; left:0; right:0;
+    display:flex; justify-content:space-between; align-items:center;
+    padding:14px 20px; pointer-events:none; z-index:10;
+  }
+  .hud-box {
+    background:rgba(0,0,0,0.5);
+    border:1px solid rgba(247,201,72,0.35);
+    border-radius:12px; padding:6px 16px;
+    color:#fff; font-size:12px;
+    letter-spacing:1px; text-transform:uppercase;
+  }
+  .hud-box span { font-size:22px; font-weight:700; display:block; color:#f7c948; line-height:1.2; }
+
+  .screen {
+    position:fixed; inset:0;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:center;
+    z-index:20; transition:opacity .35s;
+  }
+  .screen.hidden { opacity:0; pointer-events:none; }
+
+  #startScreen { background:linear-gradient(175deg,#0a0020 0%,#1a0800 100%); }
+
+  .train-icon { font-size:clamp(32px,9vw,60px); margin-bottom:8px; }
+  .game-title {
+    font-size:clamp(38px,11vw,80px);
+    font-weight:900; letter-spacing:-1px;
+    color:#f7c948;
+    text-shadow:0 0 40px rgba(247,201,72,0.55), 0 4px 0 #7a5800;
+    margin-bottom:4px; text-align:center; line-height:1;
+  }
+  .game-sub {
+    color:rgba(255,255,255,0.4); font-size:13px;
+    letter-spacing:5px; text-transform:uppercase; margin-bottom:42px;
+  }
+  .hints { display:flex; gap:12px; margin-bottom:42px; }
+  .hint {
+    background:rgba(255,255,255,0.05);
+    border:1px solid rgba(255,255,255,0.1);
+    border-radius:12px; padding:12px 14px;
+    text-align:center; color:rgba(255,255,255,0.6); font-size:11px;
+  }
+  .hi { font-size:20px; display:block; margin-bottom:5px; }
+
+  #gameOverScreen { background:rgba(0,0,0,0.88); backdrop-filter:blur(12px); }
+  .go-crash { font-size:clamp(28px,8vw,54px); font-weight:900; color:#ff4040; letter-spacing:3px; margin-bottom:6px; text-shadow:0 0 30px rgba(255,64,64,0.5); }
+  .go-lbl { font-size:13px; color:rgba(255,255,255,0.45); letter-spacing:3px; text-transform:uppercase; margin-bottom:4px; }
+  .go-num { font-size:clamp(46px,13vw,86px); font-weight:900; color:#f7c948; line-height:1; margin-bottom:8px; }
+  .go-best { font-size:13px; color:rgba(255,255,255,0.35); letter-spacing:2px; margin-bottom:40px; }
+
+  .btn {
+    background:linear-gradient(135deg,#f7c948,#ff8c00);
+    border:none; border-radius:50px;
+    padding:16px 50px; font-size:16px; font-weight:800;
+    letter-spacing:2px; text-transform:uppercase;
+    color:#0a0500; cursor:pointer;
+    box-shadow:0 8px 28px rgba(247,201,72,0.4);
+    transition:transform .15s; -webkit-tap-highlight-color:transparent;
+  }
+  .btn:active { transform:scale(0.95); }
+
+  #laneDots {
+    position:fixed; bottom:22px; left:50%; transform:translateX(-50%);
+    display:flex; gap:10px; z-index:10; pointer-events:none;
+  }
+  .dot {
+    width:8px; height:8px; border-radius:50%;
+    background:rgba(255,255,255,0.2);
+    transition:background .2s, transform .2s;
+  }
+  .dot.on { background:#f7c948; transform:scale(1.5); }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div class="hud-box">Distance<span id="scoreVal">0m</span></div>
+  <div class="hud-box">Best<span id="bestVal">0m</span></div>
+</div>
+
+<div id="laneDots">
+  <div class="dot" id="d0"></div>
+  <div class="dot on" id="d1"></div>
+  <div class="dot" id="d2"></div>
+</div>
+
+<div class="screen" id="startScreen">
+  <div class="train-icon">🚂</div>
+  <div class="game-title">TRAIN<br>RUNNER</div>
+  <div class="game-sub">Rooftop Dash</div>
+  <div class="hints">
+    <div class="hint"><span class="hi">👈👉</span>Lane<br>Switch</div>
+    <div class="hint"><span class="hi">☝️</span>Jump<br>Over</div>
+    <div class="hint"><span class="hi">👇</span>Slide<br>Under</div>
+  </div>
+  <button class="btn" id="startBtn">🚀 START RUNNING</button>
+</div>
+
+<div class="screen hidden" id="gameOverScreen">
+  <div class="go-crash">CRASHED! 💥</div>
+  <div class="go-lbl">Distance</div>
+  <div class="go-num" id="goNum">0m</div>
+  <div class="go-best" id="goBest">Best: 0m</div>
+  <button class="btn" id="restartBtn">🔄 TRY AGAIN</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+'use strict';
+
+// ═══════════════════════════════
+//  CONFIG
+// ═══════════════════════════════
+const LANE_X      = [-2.4, 0, 2.4];
+const ROOF_W      = 7.8;
+// Speed = scene-units per SECOND (not per frame).
+// At 60fps this means ~0.1 units/frame at start — very comfortable.
+const SPEED0      = 6.5;          // slightly faster start
+const SPEED_MAX   = 18.0;         // slightly higher cap
+const SPEED_INC   = 0.18;         // gentle but noticeable ramp
+const OBS_INT     = 3.0;          // generous gap at start
+const OBS_INT_MIN = 1.4;          // never panic-close
+const JUMP_VEL    = 8.0;          // high arc — easily clears barriers
+const GRAVITY     = 13.0;         // slow enough to feel floaty but controlled
+const SLIDE_DUR   = 0.72;         // seconds player stays crouched
+const SEG_LEN     = 24;
+const SEG_CNT     = 7;
+
+// ═══════════════════════════════
+//  STATE
+// ═══════════════════════════════
+let state='start', score=0, elapsed=0, speed=SPEED0;
+let best = parseInt(localStorage.getItem('trb')||'0');
+let playerLane=1, targetX=LANE_X[1];
+let playerY=0, velY=0, isJumping=false;
+let isSliding=false, slideTimer=0;
+let jumpGrace=0;          // seconds of jump invincibility at start of jump
+let obstacles=[], obsClock=0;
+let lastTS=0;
+
+// ═══════════════════════════════
+//  THREE.JS CORE
+// ═══════════════════════════════
+const renderer = new THREE.WebGLRenderer({ antialias:false, powerPreference:'low-power' });
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.8));
+renderer.setSize(innerWidth,innerHeight);
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d0d1a);
+scene.fog = new THREE.FogExp2(0x0d0d1a, 0.024);
+
+const camera = new THREE.PerspectiveCamera(62, innerWidth/innerHeight, 0.1, 130);
+camera.position.set(0, 4.5, 8);
+camera.lookAt(0, 1, -12);
+
+// Lights
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const sun = new THREE.DirectionalLight(0xffcc77, 1.4);
+sun.position.set(8,15,5); scene.add(sun);
+const rim = new THREE.DirectionalLight(0x4488ff, 0.5);
+rim.position.set(-6,4,-14); scene.add(rim);
+const glow = new THREE.PointLight(0xff5500, 0.7, 35);
+glow.position.set(0,-3,0); scene.add(glow);
+
+// ═══════════════════════════════
+//  MATERIALS (shared, reused)
+// ═══════════════════════════════
+const M = {
+  roof:   new THREE.MeshLambertMaterial({ color:0x2a2a3c }),
+  body:   new THREE.MeshLambertMaterial({ color:0x1e3a5f }),
+  yellow: new THREE.MeshLambertMaterial({ color:0xf7c948 }),
+  win:    new THREE.MeshLambertMaterial({ color:0x88ccff, emissive:0x223344 }),
+  wheel:  new THREE.MeshLambertMaterial({ color:0x333333 }),
+  rail:   new THREE.MeshLambertMaterial({ color:0x555566 }),
+  wood:   new THREE.MeshLambertMaterial({ color:0x5a3a1a }),
+  line:   new THREE.MeshLambertMaterial({ color:0xffffff, emissive:0x666666 }),
+  ribC:   new THREE.MeshLambertMaterial({ color:0x3a3a50 }),
+};
+
+// ═══════════════════════════════
+//  TRAIN ROOF SEGMENTS
+// ═══════════════════════════════
+function buildSegment() {
+  const g = new THREE.Group();
+
+  // Roof slab
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(ROOF_W,0.22,SEG_LEN), M.roof);
+  roof.position.y=0.11; g.add(roof);
+
+  // Roof ribs
+  for(let z=-SEG_LEN/2+2; z<SEG_LEN/2; z+=4){
+    const r=new THREE.Mesh(new THREE.BoxGeometry(ROOF_W,0.07,0.18),M.ribC);
+    r.position.set(0,0.26,z); g.add(r);
+  }
+
+  // Side walls + windows
+  [-1,1].forEach(s=>{
+    const wall=new THREE.Mesh(new THREE.BoxGeometry(0.25,2.0,SEG_LEN),M.body);
+    wall.position.set(s*ROOF_W/2-s*0.12,-0.85,0); g.add(wall);
+
+    const stripe=new THREE.Mesh(new THREE.BoxGeometry(0.26,0.18,SEG_LEN),M.yellow);
+    stripe.position.set(s*ROOF_W/2-s*0.12,-0.08,0); g.add(stripe);
+
+    for(let wz=-SEG_LEN/2+2; wz<SEG_LEN/2; wz+=3.5){
+      const w=new THREE.Mesh(new THREE.BoxGeometry(0.1,0.65,1.5),M.win);
+      w.position.set(s*(ROOF_W/2+0.03),-0.88,wz); g.add(w);
+    }
+  });
+
+  // Undercarriage
+  const uc=new THREE.Mesh(new THREE.BoxGeometry(ROOF_W,0.2,SEG_LEN),
+    new THREE.MeshLambertMaterial({color:0x111122}));
+  uc.position.y=-1.95; g.add(uc);
+
+  // Bogies
+  [-SEG_LEN/2+3, SEG_LEN/2-3].forEach(wz=>{
+    const ax=new THREE.Mesh(new THREE.BoxGeometry(ROOF_W+0.4,0.14,0.4),M.wheel);
+    ax.position.set(0,-2.3,wz); g.add(ax);
+    [-1,1].forEach(ws=>{
+      const wh=new THREE.Mesh(new THREE.CylinderGeometry(0.55,0.55,0.22,10),M.wheel);
+      wh.rotation.z=Math.PI/2;
+      wh.position.set(ws*(ROOF_W/2+0.2),-2.3,wz); g.add(wh);
+    });
+  });
+
+  // Rails + sleepers
+  [-1,1].forEach(rs=>{
+    const rail=new THREE.Mesh(new THREE.BoxGeometry(0.18,0.18,SEG_LEN),M.rail);
+    rail.position.set(rs*2.2,-3.1,0); g.add(rail);
+  });
+  for(let sz=-SEG_LEN/2+1; sz<SEG_LEN/2; sz+=2.2){
+    const sl=new THREE.Mesh(new THREE.BoxGeometry(ROOF_W+3,0.12,0.5),M.wood);
+    sl.position.set(0,-4.1,sz); g.add(sl);
+  }
+
+  // Lane divider dashes
+  [-1,1].forEach(ds=>{
+    for(let dz=-SEG_LEN/2+1.5; dz<SEG_LEN/2; dz+=3){
+      const mk=new THREE.Mesh(new THREE.BoxGeometry(0.06,0.05,1.1),M.line);
+      mk.position.set(ds*ROOF_W/3,0.24,dz); g.add(mk);
+    }
+  });
+
+  return g;
+}
+
+const segments=[];
+for(let i=0;i<SEG_CNT;i++){
+  const s=buildSegment();
+  s.position.z=-i*SEG_LEN;
+  scene.add(s); segments.push(s);
+}
+
+// ═══════════════════════════════
+//  CITY BUILDINGS (parallax BG)
+// ═══════════════════════════════
+const bMats=[
+  new THREE.MeshLambertMaterial({color:0x1a1a2e}),
+  new THREE.MeshLambertMaterial({color:0x16213e}),
+  new THREE.MeshLambertMaterial({color:0x0f3460}),
+];
+const winGlow=new THREE.MeshLambertMaterial({color:0xffee88,emissive:0x664400});
+
+function makeBuilding(side,z){
+  const h=7+Math.random()*14, w=1.5+Math.random()*2.5;
+  const g=new THREE.Group();
+  const body=new THREE.Mesh(new THREE.BoxGeometry(w,h,1.5+Math.random()*2),
+    bMats[Math.floor(Math.random()*3)]);
+  body.position.y=h/2-3;
+  g.add(body);
+  // Glowing windows
+  for(let wy=0;wy<h-1;wy+=1.4){
+    if(Math.random()>0.42){
+      const wm=new THREE.Mesh(new THREE.BoxGeometry(0.32,0.42,0.1),winGlow);
+      wm.position.set((Math.random()-0.5)*w*0.55,wy-h/2+1,0.78);
+      body.add(wm);
+    }
+  }
+  g.position.set(side*(ROOF_W/2+w/2+2.2),-1,z);
+  scene.add(g); return g;
+}
+
+const buildings=[];
+for(let i=0;i<22;i++){
+  buildings.push(makeBuilding( 1,-i*11+5));
+  buildings.push(makeBuilding(-1,-i*11));
+}
+
+// ═══════════════════════════════════════════════════════
+//  PLAYER — Fully jointed realistic human with pivot bones
+//  Each limb is a Group with pivot at the joint (shoulder/hip)
+//  so rotation produces natural bending, not floating pieces.
+// ═══════════════════════════════════════════════════════
+const SKIN  = new THREE.MeshLambertMaterial({color:0xffb986});
+const JACKET= new THREE.MeshLambertMaterial({color:0xcc2200});  // red hoodie
+const JEANS = new THREE.MeshLambertMaterial({color:0x1a237e});  // dark blue jeans
+const SHOE  = new THREE.MeshLambertMaterial({color:0x111111});  // black shoes
+const HAIR  = new THREE.MeshLambertMaterial({color:0x1a0a00});
+const PACK  = new THREE.MeshLambertMaterial({color:0x4a148c});
+const VISC  = new THREE.MeshLambertMaterial({color:0x0d1b2a, emissive:0x001133});
+
+const P = new THREE.Group();
+scene.add(P);
+
+// helper — quick box mesh
+function box(w,h,d,mat){ return new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat); }
+// helper — cylinder mesh
+function cyl(rt,rb,h,seg,mat){ return new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg),mat); }
+
+// ── PELVIS (root of legs) ──
+const pelvis = box(0.52,0.22,0.32,JEANS);
+pelvis.position.y = 0.82;
+P.add(pelvis);
+
+// ── UPPER LEGS (thigh) — pivot at hip joint ──
+function makeThigh(side){
+  const grp = new THREE.Group();            // pivot = hip
+  grp.position.set(side*0.17, 0.82, 0);    // hip position on body
+  const thigh = box(0.22,0.44,0.22,JEANS);
+  thigh.position.y = -0.22;               // hang below pivot
+  grp.add(thigh);
+
+  // ── LOWER LEG (shin) — pivot at knee ──
+  const kneeGrp = new THREE.Group();
+  kneeGrp.position.y = -0.44;             // knee is at bottom of thigh
+  const shin = box(0.18,0.40,0.18,JEANS);
+  shin.position.y = -0.20;
+  kneeGrp.add(shin);
+
+  // ── FOOT — pivot at ankle ──
+  const ankleGrp = new THREE.Group();
+  ankleGrp.position.y = -0.40;
+  const foot = box(0.18,0.1,0.34,SHOE);
+  foot.position.set(0,-0.05,0.08);
+  ankleGrp.add(foot);
+  kneeGrp.add(ankleGrp);
+  grp.add(kneeGrp);
+  P.add(grp);
+  return {hip:grp, knee:kneeGrp, ankle:ankleGrp};
+}
+const legL = makeThigh(-1);
+const legR = makeThigh( 1);
+
+// ── TORSO ──
+const torsoGrp = new THREE.Group();
+torsoGrp.position.y = 0.82;
+P.add(torsoGrp);
+
+const torsoBox = box(0.64,0.70,0.38,JACKET);
+torsoBox.position.y = 0.35;
+torsoGrp.add(torsoBox);
+
+// Hoodie front pocket
+const pocket = box(0.30,0.16,0.06,new THREE.MeshLambertMaterial({color:0xaa1800}));
+pocket.position.set(0,0.14,0.22);
+torsoGrp.add(pocket);
+
+// Backpack
+const bpMain = box(0.38,0.52,0.18,PACK);
+bpMain.position.set(0,0.36,-0.25);
+torsoGrp.add(bpMain);
+const bpPocket = box(0.28,0.22,0.1,new THREE.MeshLambertMaterial({color:0x6a1fbc}));
+bpPocket.position.set(0,0.12,-0.32);
+torsoGrp.add(bpPocket);
+
+// ── UPPER ARMS — pivot at shoulder ──
+function makeArm(side){
+  const shoulderGrp = new THREE.Group();
+  shoulderGrp.position.set(side*0.42, 0.64, 0);
+  shoulderGrp.userData.restX = 0;
+
+  const upperArm = box(0.18,0.38,0.18,JACKET);
+  upperArm.position.y = -0.19;
+  shoulderGrp.add(upperArm);
+
+  // elbow
+  const elbowGrp = new THREE.Group();
+  elbowGrp.position.y = -0.38;
+  const forearm = box(0.15,0.34,0.15,JACKET);
+  forearm.position.y = -0.17;
+  elbowGrp.add(forearm);
+
+  // hand
+  const hand = box(0.14,0.14,0.14,SKIN);
+  hand.position.y = -0.37;
+  elbowGrp.add(hand);
+
+  shoulderGrp.add(elbowGrp);
+  torsoGrp.add(shoulderGrp);
+  return {shoulder:shoulderGrp, elbow:elbowGrp};
+}
+const armL = makeArm(-1);
+const armR = makeArm( 1);
+
+// ── NECK + HEAD ──
+const neckGrp = new THREE.Group();
+neckGrp.position.set(0, 1.58, 0);
+P.add(neckGrp);
+
+const neck = box(0.18,0.18,0.18,SKIN);
+neck.position.y = 0.09;
+neckGrp.add(neck);
+
+// Head — slightly rounded feel with layered boxes
+const headBox = box(0.50,0.52,0.46,SKIN);
+headBox.position.y = 0.44;
+neckGrp.add(headBox);
+
+// Hair / cap top
+const capTop = box(0.54,0.10,0.50,HAIR);
+capTop.position.y = 0.72;
+neckGrp.add(capTop);
+
+// Cap brim
+const capBrim = box(0.56,0.06,0.22,HAIR);
+capBrim.position.set(0,0.64,0.28);
+neckGrp.add(capBrim);
+
+// Ears
+[-1,1].forEach(s=>{
+  const ear = box(0.06,0.14,0.10,SKIN);
+  ear.position.set(s*0.28,0.40,0);
+  neckGrp.add(ear);
+});
+
+// Eyes
+[-1,1].forEach(s=>{
+  const eye = box(0.08,0.07,0.05,VISC);
+  eye.position.set(s*0.12,0.44,0.24);
+  neckGrp.add(eye);
+});
+
+// Nose
+const nose = box(0.07,0.09,0.09,new THREE.MeshLambertMaterial({color:0xee9966}));
+nose.position.set(0,0.36,0.26);
+neckGrp.add(nose);
+
+// Mouth line
+const mouth = box(0.18,0.04,0.04,new THREE.MeshLambertMaterial({color:0xcc6644}));
+mouth.position.set(0,0.28,0.25);
+neckGrp.add(mouth);
+
+P.position.set(LANE_X[1], 0, 0.5);
+
+// ═══════════════════════════════════════════════════════
+//  OBSTACLES — Real train-roof objects
+//
+//  KIND 'barrier' → player must JUMP over it
+//  KIND 'low'     → player must SLIDE under it
+//
+//  Objects:
+//   barrier → AC unit box / water tank / luggage pile
+//   low     → overhead cable / signal wire / bridge beam
+// ═══════════════════════════════════════════════════════
+
+// ── AC Unit (barrier — jump over) ──
+function makeACUnit(lane){
+  const g = new THREE.Group();
+  // Main box
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.5,0.8,1.0),
+    new THREE.MeshLambertMaterial({color:0xcccccc}));
+  body.position.y=0.40; g.add(body);
+  // Fan grille slats
+  for(let i=-0.5;i<=0.5;i+=0.18){
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.06,0.46,1.02),
+      new THREE.MeshLambertMaterial({color:0xaaaaaa}));
+    slat.position.set(i,0.55,0); g.add(slat);
+  }
+  // Side vents
+  const vent = new THREE.Mesh(new THREE.BoxGeometry(0.08,0.5,0.6),
+    new THREE.MeshLambertMaterial({color:0x999999}));
+  vent.position.set(0.79,0.38,0); g.add(vent);
+  const vent2 = vent.clone(); vent2.position.x=-0.79; g.add(vent2);
+  // Pipes on top
+  [-0.4,0.4].forEach(px=>{
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,0.28,8),
+      new THREE.MeshLambertMaterial({color:0x888888}));
+    pipe.position.set(px,0.94,0.1); g.add(pipe);
+  });
+  g.position.set(LANE_X[lane],0,-55);
+  g.userData={kind:'barrier'};
+  return g;
+}
+
+// ── Water Tank (barrier — jump over) ──
+function makeWaterTank(lane){
+  const g = new THREE.Group();
+  // Cylindrical tank — fake with octagon
+  const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.52,0.52,1.1,10),
+    new THREE.MeshLambertMaterial({color:0x2244aa}));
+  tank.position.y=0.55; g.add(tank);
+  // Rust streaks
+  const rust = new THREE.Mesh(new THREE.BoxGeometry(0.08,1.1,0.54),
+    new THREE.MeshLambertMaterial({color:0x8b3a00}));
+  rust.position.set(0.3,0.55,0); g.add(rust);
+  // Lid
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.56,0.56,0.08,10),
+    new THREE.MeshLambertMaterial({color:0x1a3388}));
+  lid.position.y=1.14; g.add(lid);
+  // Pipe out
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,0.4,8),
+    new THREE.MeshLambertMaterial({color:0x555555}));
+  pipe.rotation.z=Math.PI/2; pipe.position.set(0.62,0.3,0); g.add(pipe);
+  g.position.set(LANE_X[lane],0,-55);
+  g.userData={kind:'barrier'};
+  return g;
+}
+
+// ── Luggage Pile (barrier — jump over) ──
+function makeLuggage(lane){
+  const g = new THREE.Group();
+  const cols=[0xcc3300,0x2255cc,0x228833,0xaa7700];
+  // Stack 2-3 suitcases randomly
+  let yOff=0;
+  [0.55,0.42,0.38].forEach((h,i)=>{
+    if(i===2&&Math.random()<0.4) return;
+    const w=0.7+Math.random()*0.3, d=0.45+Math.random()*0.2;
+    const bag = new THREE.Mesh(new THREE.BoxGeometry(w,h,d),
+      new THREE.MeshLambertMaterial({color:cols[i%cols.length]}));
+    bag.position.set((Math.random()-0.5)*0.15, yOff+h/2, (Math.random()-0.5)*0.1);
+    bag.rotation.y=(Math.random()-0.5)*0.2;
+    g.add(bag);
+    // Handle
+    const hndl = new THREE.Mesh(new THREE.BoxGeometry(0.22,0.06,0.06),
+      new THREE.MeshLambertMaterial({color:0x111111}));
+    hndl.position.set(0,yOff+h+0.03,0); g.add(hndl);
+    yOff+=h;
+  });
+  g.position.set(LANE_X[lane],0,-55);
+  g.userData={kind:'barrier'};
+  return g;
+}
+
+// ── Overhead Cable / Signal Wire (low — slide under) ──
+function makeOverheadCable(lane){
+  const g = new THREE.Group();
+  const poleMat = new THREE.MeshLambertMaterial({color:0x888888});
+  // Two vertical poles at lane edges
+  [-0.72,0.72].forEach(px=>{
+    const pole = new THREE.Mesh(new THREE.BoxGeometry(0.10,1.6,0.10),poleMat);
+    pole.position.set(px,0.80,0); g.add(pole);
+    // Cross-brace
+    const brace = new THREE.Mesh(new THREE.BoxGeometry(0.06,0.06,0.24),poleMat);
+    brace.position.set(px,1.44,0); g.add(brace);
+  });
+  // Horizontal beam
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(1.6,0.09,0.09),
+    new THREE.MeshLambertMaterial({color:0xffaa00,emissive:0x331100}));
+  beam.position.y=1.56; g.add(beam);
+  // Hanging wires
+  for(let wx=-0.5;wx<=0.5;wx+=0.25){
+    const wire = new THREE.Mesh(new THREE.BoxGeometry(0.025,0.22,0.025),
+      new THREE.MeshLambertMaterial({color:0x333333}));
+    wire.position.set(wx,1.44,0); g.add(wire);
+  }
+  // Warning red lights on beam ends
+  [-0.74,0.74].forEach(lx=>{
+    const light = new THREE.Mesh(new THREE.BoxGeometry(0.12,0.12,0.12),
+      new THREE.MeshLambertMaterial({color:0xff2200,emissive:0x880000}));
+    light.position.set(lx,1.56,0); g.add(light);
+  });
+  g.position.set(LANE_X[lane],0,-55);
+  g.userData={kind:'low'};
+  return g;
+}
+
+// ── Bridge Beam (low — slide under) ──
+function makeBridgeBeam(lane){
+  const g = new THREE.Group();
+  const steelMat = new THREE.MeshLambertMaterial({color:0x445566});
+  // Thick horizontal I-beam
+  const topFlange = new THREE.Mesh(new THREE.BoxGeometry(1.7,0.12,0.32),steelMat);
+  topFlange.position.y=1.50; g.add(topFlange);
+  const web = new THREE.Mesh(new THREE.BoxGeometry(1.7,0.44,0.10),steelMat);
+  web.position.y=1.28; g.add(web);
+  const botFlange = new THREE.Mesh(new THREE.BoxGeometry(1.7,0.10,0.28),steelMat);
+  botFlange.position.y=1.08; g.add(botFlange);
+  // Rivets along top flange
+  for(let rx=-0.7;rx<=0.7;rx+=0.28){
+    const rivet = new THREE.Mesh(new THREE.BoxGeometry(0.06,0.06,0.06),
+      new THREE.MeshLambertMaterial({color:0x778899}));
+    rivet.position.set(rx,1.57,0.14); g.add(rivet);
+  }
+  // Danger stripe paint
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.7,0.08,0.34),
+    new THREE.MeshLambertMaterial({color:0xffcc00,emissive:0x332200}));
+  stripe.position.y=1.05; g.add(stripe);
+  g.position.set(LANE_X[lane],0,-55);
+  g.userData={kind:'low'};
+  return g;
+}
+
+// ── Spawn randomly from realistic pool ──
+const barrierMakers = [makeACUnit, makeWaterTank, makeLuggage];
+const lowMakers     = [makeOverheadCable, makeBridgeBeam];
+
+function spawnObstacle(){
+  const lane = Math.floor(Math.random()*3);
+  const isLow = Math.random()<0.32;
+  const makers = isLow ? lowMakers : barrierMakers;
+  const obs = makers[Math.floor(Math.random()*makers.length)](lane);
+  scene.add(obs); obstacles.push(obs);
+
+  // 16% chance: block an adjacent lane with same type
+  if(Math.random()<0.16){
+    const nb=lane===0?1:lane===2?1:(Math.random()<0.5?0:2);
+    const obs2=makers[Math.floor(Math.random()*makers.length)](nb);
+    obs2.position.z=-55;
+    scene.add(obs2); obstacles.push(obs2);
+  }
+}
+
+function removeObs(obs){
+  scene.remove(obs);
+  obs.traverse(c=>{if(c.isMesh){c.geometry.dispose();c.material.dispose();}});
+  const i=obstacles.indexOf(obs);
+  if(i>-1)obstacles.splice(i,1);
+}
+
+// ═══════════════════════════════
+//  COLLISION  (fixed)
+// ═══════════════════════════════
+function checkHit(){
+  const px = P.position.x;
+
+  for(const obs of obstacles){
+    // ── Lane check: must be clearly in same lane ──
+    const dx = Math.abs(obs.position.x - px);
+    if(dx > 0.82) continue;
+
+    // ── Z check: obstacle must be RIGHT at player (very tight window) ──
+    const dz = Math.abs(obs.position.z - 0.5);
+    if(dz > 0.65) continue;
+
+    if(obs.userData.kind === 'barrier'){
+      // During jump grace window (first 0.25s of jump) — fully immune.
+      // This prevents "hit on takeoff" unfair deaths.
+      if(jumpGrace > 0) continue;
+
+      // Barrier top = 1.5 units. Player clears it when playerY > 0.6
+      // (feet have risen above bottom half of barrier).
+      // With JUMP_VEL=8, GRAVITY=13 → peak ~2.5 units — plenty of clearance.
+      if(playerY < 0.6) return true;
+
+    } else {
+      // Low bar — safe only when sliding
+      if(!isSliding) return true;
+    }
+  }
+  return false;
+}
+
+// ═══════════════════════════════
+//  UI REFS
+// ═══════════════════════════════
+const scoreEl=document.getElementById('scoreVal');
+const bestEl =document.getElementById('bestVal');
+const goNum  =document.getElementById('goNum');
+const goBest =document.getElementById('goBest');
+const dots   =[0,1,2].map(i=>document.getElementById('d'+i));
+bestEl.textContent=best+'m';
+
+function updateDots(){ dots.forEach((d,i)=>d.classList.toggle('on',i===playerLane)); }
+function showScreen(id){
+  ['startScreen','gameOverScreen'].forEach(s=>document.getElementById(s).classList.add('hidden'));
+  if(id) document.getElementById(id).classList.remove('hidden');
+}
+
+// ═══════════════════════════════
+//  GAME FLOW
+// ═══════════════════════════════
+function startGame(){
+  state='playing'; score=0; elapsed=0; speed=SPEED0;
+  playerLane=1; targetX=LANE_X[1];
+  playerY=0; velY=0; isJumping=false; isSliding=false; slideTimer=0;
+  obsClock=0; lastTS=0; jumpGrace=0;
+  [...obstacles].forEach(removeObs); obstacles=[];
+  segments.forEach((s,i)=>{s.position.z=-i*SEG_LEN;});
+  P.position.set(LANE_X[1],0,0.5);
+  P.rotation.set(0,0,0);
+  resetCharPose();
+  updateDots(); showScreen(null);
+}
+
+function gameOver(){
+  state='over';
+  if(score>best){best=score;localStorage.setItem('trb',best);}
+  goNum.textContent=score+'m';
+  goBest.textContent='Best: '+best+'m';
+  bestEl.textContent=best+'m';
+  showScreen('gameOverScreen');
+}
+
+// ═══════════════════════════════════════════════════════
+//  CHARACTER ANIMATION — proper jointed limb system
+//  Each limb rotates around its pivot Group (hip/shoulder)
+//  Knee bends add secondary motion for realism
+// ═══════════════════════════════════════════════════════
+let legPhase=0;
+
+// Smooth lerp helper
+function lerpA(a,b,t){ return a+(b-a)*t; }
+
+function resetCharPose(){
+  // Reset all joint rotations to neutral
+  legL.hip.rotation.x=0; legL.knee.rotation.x=0;
+  legR.hip.rotation.x=0; legR.knee.rotation.x=0;
+  armL.shoulder.rotation.x=0; armR.shoulder.rotation.x=0;
+  armL.elbow.rotation.x=0;    armR.elbow.rotation.x=0;
+  torsoGrp.rotation.x=0; neckGrp.rotation.x=0;
+  P.rotation.x=0;
+}
+
+function animChar(){
+  legPhase = elapsed * 9.0;   // drive all cycles from real time
+
+  if(isSliding){
+    // ── SLIDE / CROUCH ──
+    // Whole body pitches forward-low
+    P.rotation.x = lerpA(P.rotation.x, 0.55, 0.18);
+    // Legs fold forward
+    legL.hip.rotation.x = lerpA(legL.hip.rotation.x,  1.1, 0.2);
+    legR.hip.rotation.x = lerpA(legR.hip.rotation.x,  1.1, 0.2);
+    legL.knee.rotation.x= lerpA(legL.knee.rotation.x,-1.3, 0.2);
+    legR.knee.rotation.x= lerpA(legR.knee.rotation.x,-1.3, 0.2);
+    // Arms go back for balance
+    armL.shoulder.rotation.x = lerpA(armL.shoulder.rotation.x,-0.5,0.2);
+    armR.shoulder.rotation.x = lerpA(armR.shoulder.rotation.x,-0.5,0.2);
+    armL.elbow.rotation.x = 0; armR.elbow.rotation.x = 0;
+    torsoGrp.rotation.x=0;
+    P.position.y = playerY;
+
+  } else if(isJumping){
+    // ── JUMP TUCK ──
+    P.rotation.x = lerpA(P.rotation.x,-0.18,0.15);
+    // Knees tuck up
+    legL.hip.rotation.x = lerpA(legL.hip.rotation.x,-0.7,0.18);
+    legR.hip.rotation.x = lerpA(legR.hip.rotation.x,-0.7,0.18);
+    legL.knee.rotation.x= lerpA(legL.knee.rotation.x, 1.2,0.18);
+    legR.knee.rotation.x= lerpA(legR.knee.rotation.x, 1.2,0.18);
+    // Arms spread for balance
+    armL.shoulder.rotation.x = lerpA(armL.shoulder.rotation.x,-0.9,0.15);
+    armR.shoulder.rotation.x = lerpA(armR.shoulder.rotation.x,-0.9,0.15);
+    armL.elbow.rotation.x = lerpA(armL.elbow.rotation.x, 0.6,0.15);
+    armR.elbow.rotation.x = lerpA(armR.elbow.rotation.x, 0.6,0.15);
+    torsoGrp.rotation.x=-0.1;
+    P.position.y = playerY;
+
+  } else {
+    // ── RUNNING CYCLE ──
+    P.rotation.x = lerpA(P.rotation.x, 0.0, 0.1);
+
+    // Hip swing — opposite legs alternate
+    const hipSwing  =  Math.sin(legPhase) * 0.72;
+    const kneeBend  = (Math.sin(legPhase) > 0)
+                      ?  Math.sin(legPhase) * 0.9   // push leg bends forward
+                      : -Math.sin(legPhase) * 0.4;  // trailing leg mild bend
+
+    legL.hip.rotation.x  =  hipSwing;
+    legR.hip.rotation.x  = -hipSwing;
+    legL.knee.rotation.x = (hipSwing>0) ? -hipSwing*0.85 : 0.12;
+    legR.knee.rotation.x = (hipSwing<0) ?  hipSwing*0.85 : 0.12;
+
+    // Arm swing — counter to opposite leg
+    armL.shoulder.rotation.x = -Math.sin(legPhase)*0.55;
+    armR.shoulder.rotation.x =  Math.sin(legPhase)*0.55;
+    // Elbow naturally bends more at back swing
+    armL.elbow.rotation.x = Math.max(0, Math.sin(legPhase)*0.5);
+    armR.elbow.rotation.x = Math.max(0,-Math.sin(legPhase)*0.5);
+
+    // Torso counter-rotation (subtle)
+    torsoGrp.rotation.y = Math.sin(legPhase)*0.08;
+
+    // Body bob up-down
+    P.position.y = playerY + Math.abs(Math.sin(legPhase*2))*0.05;
+  }
+}
+
+// ═══════════════════════════════
+//  MAIN LOOP  (delta-time based)
+// ═══════════════════════════════
+function animate(ts){
+  requestAnimationFrame(animate);
+
+  // ── Delta time: seconds since last frame, capped at 100ms
+  //    so a tab-switch / lag spike won't cause a giant jump
+  if(!lastTS) lastTS=ts;
+  const dt = Math.min((ts-lastTS)/1000, 0.1);
+  lastTS=ts;
+
+  if(state==='playing'){
+    elapsed+=dt;
+
+    // Speed ramps up over time, never exceeds cap
+    speed = Math.min(SPEED0 + SPEED_INC * elapsed, SPEED_MAX);
+
+    // mz = how many scene-units to move this frame
+    const mz = speed * dt;
+
+    // Scroll train roof
+    segments.forEach(seg=>{
+      seg.position.z+=mz;
+      if(seg.position.z>SEG_LEN) seg.position.z-=SEG_CNT*SEG_LEN;
+    });
+
+    // Scroll buildings (parallax – slower)
+    buildings.forEach(b=>{
+      b.position.z+=mz*0.38;
+      if(b.position.z>65) b.position.z-=242;
+    });
+
+    // Move obstacles
+    for(let i=obstacles.length-1;i>=0;i--){
+      obstacles[i].position.z+=mz;
+      if(obstacles[i].position.z>10) removeObs(obstacles[i]);
+    }
+
+    // Spawn – gap shrinks as speed grows, but never below minimum
+    obsClock+=dt;
+    const intv = Math.max(OBS_INT_MIN, OBS_INT - elapsed * 0.04);
+    if(obsClock>=intv){spawnObstacle();obsClock=0;}
+
+    // Lane lerp – frame-rate independent
+    const lerpK = 1 - Math.pow(0.04, dt);
+    P.position.x += (targetX - P.position.x) * lerpK;
+
+    // Lean
+    const leanT=(targetX-P.position.x)*-0.08;
+    P.rotation.z+=(leanT-P.rotation.z)*(1-Math.pow(0.1,dt));
+
+    // Jump physics (units/sec)
+    if(isJumping){
+      velY -= GRAVITY * dt;
+      playerY += velY * dt;
+      if(playerY<=0){playerY=0;velY=0;isJumping=false;}
+      if(!isSliding) P.position.y=playerY;
+    }
+
+    // Tick down jump grace period
+    if(jumpGrace>0) jumpGrace=Math.max(0,jumpGrace-dt);
+
+    // Slide timer (seconds)
+    if(isSliding){
+      slideTimer+=dt;
+      if(slideTimer>=SLIDE_DUR){isSliding=false;slideTimer=0;}
+    }
+
+    // Animate character
+    animChar();
+
+    // Camera sway
+    camera.position.x+=(-P.position.x*0.045-camera.position.x)*(1-Math.pow(0.02,dt));
+
+    // Score = distance in metres
+    score=Math.floor(elapsed*speed*1.2);
+    scoreEl.textContent=score+'m';
+
+    // Collision
+    if(checkHit()) gameOver();
+
+  } else {
+    // Idle scroll on menu screens
+    const idleMz = 3.5 * dt;
+    segments.forEach(seg=>{
+      seg.position.z+=idleMz;
+      if(seg.position.z>SEG_LEN) seg.position.z-=SEG_CNT*SEG_LEN;
+    });
+    buildings.forEach(b=>{
+      b.position.z+=idleMz*0.38;
+      if(b.position.z>65) b.position.z-=242;
+    });
+  }
+
+  renderer.render(scene,camera);
+}
+
+// ═══════════════════════════════
+//  TOUCH CONTROLS
+// ═══════════════════════════════
+let tx=0,ty=0;
+const SWT=28;
+
+document.addEventListener('touchstart',e=>{
+  tx=e.touches[0].clientX; ty=e.touches[0].clientY;
+},{passive:true});
+
+document.addEventListener('touchend',e=>{
+  if(state!=='playing') return;
+  const dx=e.changedTouches[0].clientX-tx;
+  const dy=e.changedTouches[0].clientY-ty;
+  if(Math.abs(dx)>Math.abs(dy)){
+    if(Math.abs(dx)<SWT) return;
+    if(dx<0&&playerLane>0) playerLane--;
+    else if(dx>0&&playerLane<2) playerLane++;
+    targetX=LANE_X[playerLane]; updateDots();
+  } else {
+    if(dy<-SWT&&!isJumping){velY=JUMP_VEL;isJumping=true;isSliding=false;jumpGrace=0.25;}
+    if(dy>SWT&&!isJumping){isSliding=true;slideTimer=0;}
+  }
+},{passive:true});
+
+// Keyboard (desktop)
+document.addEventListener('keydown',e=>{
+  if(state!=='playing') return;
+  if((e.key==='ArrowLeft'||e.key==='a')&&playerLane>0){playerLane--;targetX=LANE_X[playerLane];updateDots();}
+  if((e.key==='ArrowRight'||e.key==='d')&&playerLane<2){playerLane++;targetX=LANE_X[playerLane];updateDots();}
+  if((e.key==='ArrowUp'||e.key==='w'||e.key===' ')&&!isJumping){velY=JUMP_VEL;isJumping=true;isSliding=false;jumpGrace=0.25;}
+  if((e.key==='ArrowDown'||e.key==='s')&&!isJumping){isSliding=true;slideTimer=0;}
+});
+
+document.getElementById('startBtn').addEventListener('click',startGame);
+document.getElementById('restartBtn').addEventListener('click',startGame);
+
+window.addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+// ═══════════════════════════════
+//  BOOT
+// ═══════════════════════════════
+showScreen('startScreen');
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
